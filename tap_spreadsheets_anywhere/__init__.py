@@ -114,13 +114,19 @@ def sync(config, state, catalog):
             target_files = file_utils.get_matching_objects(table_spec, modified_since)
             max_records_per_run = table_spec.get('max_records_per_run', -1)
             records_streamed = 0
-            for t_file in target_files:
-                records_streamed += file_utils.write_file(t_file['key'], table_spec, merged_schema, max_records=max_records_per_run-records_streamed)
-                if 0 < max_records_per_run <= records_streamed:
-                    LOGGER.info(f'Processed the per-run limit of {records_streamed} records for stream "{stream.tap_stream_id}". Stopping sync for this stream.')
-                    break
+            for i, t_file in enumerate(target_files):
+                # Always sync the whole file: the state below moves past it, so a file cut short
+                # by max_records_per_run would never be read again.
+                records_streamed += file_utils.write_file(t_file['key'], table_spec, merged_schema)
                 state[stream.tap_stream_id] = {'modified_since': t_file['last_modified'].isoformat()}
                 singer.write_state(state)
+                # Stop only between files with different last_modified: the next run picks files
+                # modified strictly after the saved state, so it would skip a file with the same timestamp.
+                next_file = target_files[i + 1] if i + 1 < len(target_files) else None
+                if 0 < max_records_per_run <= records_streamed and \
+                        (next_file is None or next_file['last_modified'] > t_file['last_modified']):
+                    LOGGER.info(f'Processed the per-run limit of {records_streamed} records for stream "{stream.tap_stream_id}". Stopping sync for this stream.')
+                    break
 
             LOGGER.info(f'Wrote {records_streamed} records for stream "{stream.tap_stream_id}".')
         else:
